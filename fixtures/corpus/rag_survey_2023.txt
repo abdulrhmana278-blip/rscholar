@@ -1,0 +1,18 @@
+# title: A Survey of Retrieval-Augmented Generation Architectures and Evaluation Practices | authors: A. Petrova; K. Mensah | year: 2023 | doi: 10.5555/survey.2023.0077 | venue: ACM Computing Surveys | abstract: We survey 180 published retrieval-augmented generation systems and map their architectural choices and evaluation protocols, and we report that a majority of evaluations do not publish their retrieval configuration.
+Abstract
+Retrieval-augmented generation has become a default architecture for grounded text generation. The literature contains many systems that differ in retriever, in context construction, and in evaluation protocol, and this survey organizes 180 published systems along those three axes. We report the evaluation practices observed in the surveyed papers and we identify reporting gaps that make quantitative comparison difficult.
+
+1 Introduction
+Surveys of retrieval-augmented generation have so far focused on architecture taxonomy rather than on evaluation practice. Two recent surveys counted systems but did not examine whether reported numbers are comparable. We close that gap by coding every surveyed paper along architecture, context construction, and evaluation axes.
+
+2 Method
+We collected papers from four venues between 2019 and 2022 and coded each paper with two reviewers, resolving disagreements in a third pass. Coding covered the retriever family, the context construction strategy, the reported metrics, and whether the retrieval configuration is published. We do not re-run any of the surveyed systems.
+
+3 Results
+Of the surveyed papers, 64% publish the retriever family but only 29% publish the chunk size and the number of retrieved passages, and 22% publish the evaluation dataset identifier. Reported metrics are heterogeneous: 41% of papers report exact match, 33% report F1, and 17% report a human judgement score. Reported gains from retrieval over a parametric baseline cluster between 3 and 15 points, and the spread is widest for the papers that omit the retrieval configuration.
+
+4 Discussion
+The reporting gap is the dominant source of disagreement in the surveyed literature. Systems that publish their retrieval configuration report narrower variance than systems that do not, which suggests that part of the published spread is attributable to setup variation rather than to system quality.
+
+5 Conclusion
+We recommend a minimum reporting checklist for retrieval-augmented generation evaluations, covering the retriever identity, the chunk size, the number of retrieved passages, the evaluation dataset, and the metric definition. We also publish the coded table for all surveyed systems.

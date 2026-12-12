@@ -1,0 +1,21 @@
+# title: Evaluation of Retrieval-Augmented Generation on Open-Domain Question Answering | authors: L. Haddad; M. Chen; R. Okonkwo | year: 2021 | doi: 10.5555/jis.2021.0142 | venue: Journal of Information Systems | abstract: We evaluate retrieval-augmented generation pipelines over a Wikipedia-scale corpus and report gains of 12.4 F1 points over a parametric baseline under a fixed retrieval budget.
+Abstract
+Retrieval-augmented generation (RAG) combines a dense retriever with a parametric generator so that the answer is conditioned on retrieved evidence. Prior evaluations of RAG systems report aggregate scores without reporting retrieval configuration, which makes cross-system comparison unreliable. In this paper we evaluate four retrieval configurations and one parametric baseline on a fixed question set.
+
+1 Introduction
+The central claim of retrieval-augmented generation is that grounding a generator in retrieved text reduces factual error. Two studies reached opposite conclusions about whether retrieval quality or generator capacity dominates the final accuracy, and neither released its retrieval configuration. This paper re-runs both comparison protocols with a shared retriever and a shared prompt template, so that the remaining difference is attributable to the system design rather than to the experimental setup.
+
+2 Method
+We used a shared dense retriever across all conditions, and a single instruction template for the generator, so that no condition benefits from an unshared preprocessing step. The generator receives the top k retrieved passages, sorted by descending similarity score, truncated to a fixed token budget. The baseline is the same generator without retrieved context. We report exact match and F1 on the question set, averaged over five random seeds, and we repeat each condition for three retriever checkpoints. The evaluation code and the processed question set are released with the paper.
+
+3 Dataset
+The evaluation covers 2,400 Wikipedia passages and 1,200 test questions drawn from natural questions, with supporting evidence annotated by two annotators. The annotation agreement measured kappa = 0.81. A subset of 180 questions has no annotated supporting passage, and we report accuracy on that subset separately, since retrieval quality dominates there. Each question is paired with a single gold passage plus distractors sampled from the same article.
+
+4 Results
+The best configuration improves F1 by 12.4 points over the parametric baseline, and the improvement is significant at p < 0.01 with a 95% confidence interval of [9.8, 15.0]. Accuracy on questions without annotated evidence is 41.2%, which is below the 63.7% obtained on questions with evidence. Chunk size matters more than the number of retrieved passages: moving from 512 to 256 tokens changed F1 by 3.1 points, while moving from 5 to 10 retrieved passages changed F1 by 0.6 points.
+
+5 Limitations
+Three limitations constrain the results. First, the corpus is Wikipedia only, so the numbers do not transfer automatically to scientific or legal text. Second, the annotator agreement of kappa = 0.81 bounds the precision of the evidence annotation itself. Third, the generator was evaluated at a single scale, and we did not test whether the ordering effect of the retrieved passages persists for larger models.
+
+6 Conclusion
+Retrieval configuration, not the number of retrieved passages, explains most of the measured gain in this evaluation. We recommend that any RAG evaluation publish its retrieval configuration, its evidence annotation protocol, and its subset of questions without annotated evidence, because these three choices change the reported numbers more than most architectural variations.

@@ -1,0 +1,21 @@
+# title: Chunking Strategies for Dense Retrieval in Grounded Generation Systems | authors: S. Nakamura; T. Alvarez | year: 2022 | doi: 10.5555/ci.2022.0331 | venue: Conference on Information Systems | abstract: We compare five chunking strategies for dense retrieval on a corpus of 18,300 documents and report that the chunk granularity and the chunk overlap explain more of the retrieval variance than the embedding model.
+Abstract
+Chunking is the least studied stage of retrieval-augmented generation pipelines, although it determines what the retriever can see. We compare five chunking strategies on the same corpus and the same retriever, and we hold the generator fixed, so that the measured differences are attributable to the chunking decisions alone.
+
+1 Introduction
+Practitioners report that chunking decisions matter, but published comparisons are rare because chunking is usually treated as part of the data preparation code rather than as an experimental variable. We isolate chunking, and we evaluate it with the generator held fixed.
+
+2 Method
+We held the embedding model and the generator fixed and varied only the chunking strategy. The compared strategies are fixed-length chunks, sentence groups, sliding windows with overlap, semantic segmentation, and heading-aware segmentation. Each configuration is trained and evaluated three times with different seeds, and the retrieval quality is measured by recall at 10 and by downstream answer accuracy.
+
+3 Dataset
+The corpus contains 18,300 technical documents collected from three institutional repositories, split into a training partition of 15,100 documents and a test partition of 3,200 documents. The evaluation set contains 900 questions, each annotated with the passage that supports the correct answer, and two annotators produced the labels with an agreement of kappa = 0.76.
+
+4 Results
+Sliding windows with 15% overlap reach recall at 10 of 0.84, against 0.79 for fixed-length chunks and 0.71 for heading-aware segmentation, and the differences are significant at p < 0.05 with a 95% confidence interval of [0.02, 0.09]. Changing the embedding model while keeping the chunking strategy fixed moves recall at 10 by 1.4 points, an order of magnitude less than the chunking effect. Downstream answer accuracy tracks retrieval recall, with a correlation of 0.72.
+
+5 Limitations
+The corpus is limited to technical documentation in three languages, and the annotation agreement of kappa = 0.76 bounds the measured recall ceiling. The comparison holds the generator fixed, so we cannot rule out interaction effects between chunking and generator scale, and we did not test chunking strategies on conversational or streaming inputs.
+
+6 Conclusion
+Chunk granularity and overlap explain more retrieval variance than the embedding model in our setting. We recommend publishing the chunking configuration alongside retriever identity, because the two together determine the retrievable context.
