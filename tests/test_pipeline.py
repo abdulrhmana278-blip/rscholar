@@ -212,3 +212,18 @@ def test_publish_gate_block_marks_run_as_blocked(tmp_path, corpus_dir):
     outcome = OrchestratorAgent(config, audit).run(ctx)
     assert outcome["status"] == "blocked"
     assert os.path.exists(os.path.join(config.task_dir("e2e-gate"), "approval_request.json"))
+
+
+def test_report_limitations_have_no_stray_foreign_script(tmp_path, corpus_dir):
+    task = ResearchTask(
+        task_id="e2e-text",
+        topic_or_paper="retrieval augmented generation evaluation",
+        mode=TaskMode.LITERATURE_REVIEW,
+        constraints=ResearchConstraints(max_sources=3, max_pages=4, max_steps=10, offline=True),
+    )
+    config = RunConfig(root=str(tmp_path))
+    outcome = run_task(task, config, corpus_dir=corpus_dir)
+    assert outcome["status"] == "completed"
+    report = _report(config, "e2e-text")
+    assert "出自" not in report
+    assert "كل نص في التقرير مستخرج من المستندات المسترجعة." in report
