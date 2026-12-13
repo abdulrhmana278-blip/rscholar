@@ -256,7 +256,8 @@ These are current properties of the code, not a roadmap.
 - **Semantic Scholar returned nothing in testing.** In a live run, Crossref and arXiv returned 6 hits each per query and Semantic Scholar returned 0 for all four queries, which is typical of its unauthenticated rate limit. There is no retry or backoff, only a silent empty list.
 - **Runs are not reproducible.** Live results depend on what the registries return that day, and an omitted `--task-id` is derived from Python's randomised `hash()`, so the output directory name changes between runs.
 - **One known text bug in the generated report.** The summary line contains the nonsense phrase `محله الدوام` where a year range was intended.
-- **Repository hygiene.** One commit, version 1.0.0, no `LICENSE` file, no CI configuration, no packaging test. `pyproject.toml` declares `rscholar` and its two subpackages, so an editable install works, but nothing verifies a wheel build.
+- **Repository hygiene.** Version 1.0.0, Apache-2.0 licensed, with CI configured but no packaging test. `pyproject.toml` declares `rscholar` and its two subpackages, so an editable install works, but nothing verifies a wheel build.
+
 
 ## Repository layout
 
