@@ -2,6 +2,10 @@
 
 **English** | [العربية](README.ar.md)
 
+[![tests](https://github.com/abdulrhmana278-blip/rscholar/actions/workflows/tests.yml/badge.svg)](https://github.com/abdulrhmana278-blip/rscholar/actions/workflows/tests.yml)
+![license](https://img.shields.io/badge/license-Apache--2.0-blue)
+![python](https://img.shields.io/badge/python-3.10%2B-blue)
+
 rscholar is a Python program that does two jobs: it builds a literature review around a topic, or it critically reviews a paper you give it. In both cases it produces a report where every statement is tied to a source it actually retrieved, plus the files that let you check that claim yourself.
 
 It runs as five agents in a fixed order. One coordinates, one searches for sources, one extracts evidence, one criticises, and one writes the report and the reference list. Every side-effecting action goes through an approval gate and is written to a JSONL audit log.
@@ -242,4 +246,46 @@ The two end-to-end paper tests need `pypdf`, and the pipeline tests need `report
 These are current properties of the code, not a roadmap.
 
 - **The report is Arabic-only.** Headings, prose and findings are hard-coded Arabic. An English topic produces an Arabic report with English titles and quotes inside it. The CLI's own phase messages are mixed Arabic and English.
-- **No model is used.** Extraction picks one keyword-
+- **No model is used.** Extraction picks one keyword-scored sentence per detected section. It does not summarise, compare arguments, or understand a paper. A paper with no recognisable headings falls back to a single evidence item taken from its opening sentences.
+- **The gate is off by default.** `--approval auto` auto-approves `publish_artifact`, so a default run always publishes. The gate only blocks under `--approval deny` or a "no" at an interactive prompt.
+- **Unknown domains are refused even when approved.** `BrowserTool.fetch` checks the gate and then refuses any URL outside the allow-list because `allow_unknown_domain` is never set to `True` anywhere in the codebase. The gate's "sensitive, ask a human" path for network reads therefore cannot succeed. Adding a domain means editing `ResearchConstraints.allowed_domains`.
+- **The verbatim check accepts a fabricated tail.** Matching succeeds when the first 80 normalised characters match, so a quote that opens correctly and then invents an ending passes. It also matches a quote that appears anywhere in the source, not necessarily in the section it claims to come from.
+- **Number checking is corpus-wide, not claim-level.** A number passes if it appears anywhere in any retrieved source, even if it is attached to the wrong claim. Any two-digit number in a draft triggers a lookup, which produces noise on ordinary prose.
+- **Contradiction and coverage detection are keyword heuristics.** Contradictions are positive/negative word pairs around one shared metric term. Coverage gaps are topic tokens absent from the corpus. Both are crude and can be wrong in either direction.
+- **A failed PDF parse is recorded as verified.** If `pypdf` is missing or a PDF cannot be read, the source is still stored with status `verified` and the note "full text parsed from the submitted document", and the run then blocks at the read phase for lack of evidence. The status is misleading in that case.
+- **Semantic Scholar returned nothing in testing.** In a live run, Crossref and arXiv returned 6 hits each per query and Semantic Scholar returned 0 for all four queries, which is typical of its unauthenticated rate limit. There is no retry or backoff, only a silent empty list.
+- **Runs are not reproducible.** Live results depend on what the registries return that day, and an omitted `--task-id` is derived from Python's randomised `hash()`, so the output directory name changes between runs.
+- **One known text bug in the generated report.** The summary line contains the nonsense phrase `محله الدوام` where a year range was intended.
+- **Repository hygiene.** One commit, version 1.0.0, no `LICENSE` file, no CI configuration, no packaging test. `pyproject.toml` declares `rscholar` and its two subpackages, so an editable install works, but nothing verifies a wheel build.
+
+## Repository layout
+
+```
+rscholar/
+  cli.py            argument parsing, run wiring, audit printing
+  config.py         RunConfig: output root, chunk size, timeouts, politeness delay
+  schemas.py        dataclass contracts and runtime validation (SchemaError)
+  state.py          SharedState: step budget, id sequences, artifact registry
+  approval.py       risk map, approvers, HumanApprovalGate
+  audit.py          append-only JSONL audit log
+  guardrails.py     verbatim matching, marker and number checks
+  citations.py      APA, Chicago, MLA, BibTeX formatters
+  reporting.py      writers for report, references, matrix, checklist, summary
+  agents/
+    orchestrator.py phase loop and transition checks
+    research.py     query building, backend fan-out, document fetch
+    reader.py       section detection, evidence extraction
+    reviewer.py     attribution, methodology, contradiction, coverage, draft audits
+    synthesis.py    matrix, Arabic report, references, appendices
+  tools/
+    browser.py      bounded HTTP fetch with allow-list, robots.txt, page budget
+    sources.py      Crossref, arXiv, Semantic Scholar, local corpus backends
+    retrieval.py    chunker, BM25, Arabic tokenisation
+    text.py         HTML extraction, Arabic normalisation, paywall detection
+tests/              47 tests
+fixtures/corpus/    four documents, one of them Arabic
+```
+
+## Status
+
+Version 1.0.0. The pipeline runs end to end offline and against the live registries. The report it writes is Arabic, and extraction is rule-based, so the findings are only as good as the section headings and keywords they are matched against. Read the limitations before trusting a run in anything that matters.
