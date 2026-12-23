@@ -12,7 +12,7 @@ dependencies = []
 
 [project.optional-dependencies]
 pdf = ["pypdf>=4.0"]
-test = ["pytest>=7.0", "reportlab>=3.6"]
+test = ["pytest>=7.0", "reportlab>=3.6", "pypdf>=4.0"]
 
 [project.scripts]
 rscholar = "rscholar.cli:main"
