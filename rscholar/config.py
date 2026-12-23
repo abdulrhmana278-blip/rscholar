@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
-DEFAULT_ROOT = os.environ.get("RSCHOLAR_RUNS_DIR", "runs")
+DEFAULT_ROOT = os.environ.get("RSCHOLAR_RUNS_DIR", "/workspace/research-agent/runs")
 
 
 @dataclass
@@ -20,7 +20,31 @@ class RunConfig:
     chunk_overlap: int = 180
     top_k: int = 6
     retrieval_backend: str = "bm25"
-    llm_backend: str = "none"          # none | minimax | openai
+    # auto | none | openai | groq | openrouter | gemini | ollama | vllm |
+    # lmstudio | openai-compatible. "auto" uses the first supported provider
+    # whose key is in the environment, and stays deterministic when there is none.
+    llm_backend: str = "auto"
+    llm_base_url: str = ""
+    llm_model: str = ""
+    llm_api_key_env: str = ""
+    # Experiment build only: read the key from this file instead of the
+    # environment. Kept out of the published patch.
+    llm_api_key_file: str = ""
+    # Which extractor produces evidence: auto | deterministic | llm | both.
+    # "auto" is the published behaviour (model when available, else the rules).
+    llm_evidence_mode: str = "auto"
+    # how many evidence items the model may return per source: fewer items means
+    # a shorter reply, which is what keeps a JSON answer inside the budget
+    llm_max_evidence_per_source: int = 8
+    llm_referer: str = ""
+    llm_title: str = ""
+    llm_timeout_s: float = 60.0
+    # retries on a rate limit or a server error: attempts = llm_max_retries + 1
+    llm_max_retries: int = 2
+    llm_retry_backoff_s: float = 1.0
+    llm_temperature: float = 0.0
+    llm_max_tokens: int = 4096
+    llm_context_chars: int = 6000
     approval_mode: str = "auto"         # auto | interactive | deny
     politeness_delay_s: float = 1.0
     extra: dict = field(default_factory=dict)

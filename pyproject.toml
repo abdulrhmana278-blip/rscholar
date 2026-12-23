@@ -4,11 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rscholar"
-version = "1.0.0"
+version = "2.0.0"
 description = "Multi-agent system for academic research, evidence extraction and paper review"
 readme = "README.md"
-license = "Apache-2.0"
-license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = []
 
@@ -20,7 +18,7 @@ test = ["pytest>=7.0", "reportlab>=3.6"]
 rscholar = "rscholar.cli:main"
 
 [tool.setuptools]
-packages = ["rscholar", "rscholar.agents", "rscholar.tools"]
+packages = ["rscholar", "rscholar.agents", "rscholar.tools", "rscholar.llm"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

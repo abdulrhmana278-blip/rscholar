@@ -22,6 +22,22 @@ class SharedState:
         self.audit = audit
         self.gate = gate
         self.state = RunState(task=task, budget_steps=task.constraints.max_steps)
+        self.state.integrity = {
+            "clean": True,
+            "issues": 0,
+            "counts": {"unverified_evidence": 0, "unresolved_markers": 0,
+                       "flagged_numbers": 0, "dangling_finding_refs": 0,
+                       "numbers_scanned": 0},
+            "numbers_by_origin": {},
+            "unverified_evidence": [],
+            "unresolved_markers": [],
+            "flagged_numbers": [],
+            "dangling_finding_refs": [],
+        }
+        # the arm the reviewer actually ran in, and the findings whose category
+        # the code had to correct; both are read by the report writer
+        self.review_mode = "deterministic"
+        self.category_corrections = {}
         self._source_seq = 0
         self._evidence_seq = 0
         self._finding_seq = 0
@@ -81,6 +97,17 @@ class SharedState:
         self.state.status = status
         if diagnostic:
             self.state.diagnostics.append(diagnostic)
+
+    # -- integrity ------------------------------------------------------
+    def record_integrity(self, report) -> dict:
+        """Store the guard's verdict on the run state (and in run_summary.json)."""
+        self.state.integrity = report.as_dict()
+        return self.state.integrity
+
+    def integrity_summary(self) -> dict:
+        counts = dict((self.state.integrity or {}).get("counts", {}))
+        issues = int((self.state.integrity or {}).get("issues", 0))
+        return {"issues": issues, "counts": counts}
 
     def digest(self) -> dict:
         return {

@@ -10,6 +10,7 @@ import json
 from typing import Dict, List, Sequence
 
 from .citations import format_all, format_bibtex
+from .i18n import normalize_language, t, t_list
 from .schemas import EvidenceItem, ReviewFinding, Severity, SourceRecord
 
 
@@ -52,7 +53,8 @@ def write_matrix(ctx, rows: List[dict]) -> str:
 
 def write_evidence_audit(ctx, items: Sequence[EvidenceItem]) -> str:
     path = ctx.shared.artifact_path("attribution_audit.csv")
-    fields = ["evidence_id", "source_id", "locator", "verified", "confidence", "quote_excerpt"]
+    fields = ["evidence_id", "source_id", "locator", "verified", "verification",
+              "matched_chars", "confidence", "quote_excerpt"]
     with open(path, "w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
@@ -62,6 +64,8 @@ def write_evidence_audit(ctx, items: Sequence[EvidenceItem]) -> str:
                 "source_id": item.source_id,
                 "locator": item.section_or_page,
                 "verified": str(item.verified),
+                "verification": item.verification,
+                "matched_chars": (item.quote_match or {}).get("matched_chars", ""),
                 "confidence": item.confidence,
                 "quote_excerpt": item.quote_excerpt[:300],
             })
@@ -69,33 +73,53 @@ def write_evidence_audit(ctx, items: Sequence[EvidenceItem]) -> str:
     return path
 
 
+def write_number_provenance(ctx, entries: Sequence[dict]) -> str:
+    """Per-number provenance, written next to the report.
+
+    The report body only marks numbers that have no support at all. A number
+    taken from the retrieved text of the cited source rather than from the
+    evidence quote is left unmarked there, so the distinction has to survive
+    somewhere a reviewer can check: this file is that record.
+    """
+    path = ctx.shared.artifact_path("number_provenance.csv")
+    fields = ["line", "number", "canonical", "kind", "origin", "detail"]
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        for entry in entries:
+            writer.writerow({
+                "line": entry.get("line", ""),
+                "number": entry.get("number", entry.get("claim", "")),
+                "canonical": entry.get("canonical", ""),
+                "kind": entry.get("kind", ""),
+                "origin": entry.get("origin", ""),
+                "detail": entry.get("detail", ""),
+            })
+    ctx.shared.register_artifact(path, kind="number-provenance")
+    return path
+
+
 def human_review_checklist(ctx, findings: Sequence[ReviewFinding]) -> str:
     """The hand-off list a human researcher must sign off before publication."""
+    lang = normalize_language(ctx.shared.task.constraints.language)
     high = [f for f in findings if f.severity == Severity.HIGH]
     lines = [
-        "# قائمة المراجعة البشرية (Human-in-the-Loop sign-off)",
+        "# " + t("checklist_title", lang),
         "",
-        "المهمة: " + ctx.shared.task.task_id,
+        t("checklist_task", lang) + ctx.shared.task.task_id,
         "",
-        "## بنود لا يجوز نشر التقرير قبل مراجعتها",
+        "## " + t("checklist_blocking", lang),
         "",
     ]
     if not high:
-        lines.append("- لا توجد ملاحظات عالية الخطورة.")
+        lines.append(t("checklist_none", lang))
     for finding in high:
         lines.append("- [" + finding.finding_id + "] (" + finding.severity.value + ") "
                      + finding.target_ref + ": " + finding.rationale)
-    lines.extend([
-        "",
-        "## تحققات إلزامية قبل الاعتماد النهائي",
-        "",
-        "- [ ] التحقق من أن كل اقتباس في التقرير موجود حرفيًا في المصدر (سجل الإسناد).",
-        "- [ ] مراجعة الاستعلامات المستخدمة وتوسيعها إن لزم.",
-        "- [ ] التحقق من دقة أرقام النتائج في الجداول من مصادرها الأصلية.",
-        "- [ ] اعتماد نمط التوثيق المطلوب (APA/Chicago/MLA/BibTeX).",
-        "- [ ] مراجعة ما لم يتحقق منه النظام: صفحات لم تُفتح، مصادر بلا نص كامل.",
-        "",
-    ])
+    lines.extend(["", "## " + t("sec_exec", lang), ""])
+    for item in t_list("checklist_items", lang):
+        lines.append(item)
+    lines.append("")
     path = ctx.shared.artifact_path("human_review_checklist.md")
     with open(path, "w", encoding="utf-8") as handle:
         handle.write("\n".join(lines))
@@ -137,6 +161,15 @@ def write_run_summary(ctx, extra: dict) -> str:
         "artifacts": shared.state.artifacts,
         "diagnostics": shared.state.diagnostics,
         "approvals": shared.state.approvals,
+        "integrity": shared.state.integrity,
+        # which arm wrote the critique, how the categories came out, and which
+        # model labels the code had to correct
+        "review_mode": getattr(shared, "review_mode", ""),
+        "findings_by_category": {category: sum(1 for f in shared.state.findings.values()
+                                               if f.category.value == category)
+                                 for category in sorted({f.category.value
+                                                         for f in shared.state.findings.values()})},
+        "category_corrections": len(getattr(shared, "category_corrections", None) or {}),
     }
     summary.update(extra)
     with open(path, "w", encoding="utf-8") as handle:

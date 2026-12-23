@@ -1,0 +1,249 @@
+{
+  "confidence_distribution": {
+    "0.5": 2,
+    "0.75": 20
+  },
+  "counts": {
+    "evidence": 22,
+    "findings": 5,
+    "findings_by_severity": {
+      "high": 0,
+      "low": 3,
+      "medium": 2
+    },
+    "sources": 4,
+    "verified_evidence": 22
+  },
+  "evidence": [
+    {
+      "confidence": 0.75,
+      "evidence_id": "E1",
+      "section": "abstract",
+      "source_id": "S1",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E2",
+      "section": "method",
+      "source_id": "S1",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E3",
+      "section": "dataset",
+      "source_id": "S1",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E4",
+      "section": "results",
+      "source_id": "S1",
+      "verified": true
+    },
+    {
+      "confidence": 0.5,
+      "evidence_id": "E5",
+      "section": "limitations",
+      "source_id": "S1",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E6",
+      "section": "conclusion",
+      "source_id": "S1",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E7",
+      "section": "abstract",
+      "source_id": "S2",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E8",
+      "section": "method",
+      "source_id": "S2",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E9",
+      "section": "dataset",
+      "source_id": "S2",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E10",
+      "section": "results",
+      "source_id": "S2",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E11",
+      "section": "limitations",
+      "source_id": "S2",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E12",
+      "section": "conclusion",
+      "source_id": "S2",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E13",
+      "section": "abstract",
+      "source_id": "S3",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E14",
+      "section": "method",
+      "source_id": "S3",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E15",
+      "section": "results",
+      "source_id": "S3",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E16",
+      "section": "conclusion",
+      "source_id": "S3",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E17",
+      "section": "abstract",
+      "source_id": "S4",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E18",
+      "section": "method",
+      "source_id": "S4",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E19",
+      "section": "dataset",
+      "source_id": "S4",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E20",
+      "section": "results",
+      "source_id": "S4",
+      "verified": true
+    },
+    {
+      "confidence": 0.5,
+      "evidence_id": "E21",
+      "section": "limitations",
+      "source_id": "S4",
+      "verified": true
+    },
+    {
+      "confidence": 0.75,
+      "evidence_id": "E22",
+      "section": "conclusion",
+      "source_id": "S4",
+      "verified": true
+    }
+  ],
+  "findings": [
+    {
+      "category": "methodology",
+      "finding_id": "F1",
+      "severity": "medium",
+      "supported": true,
+      "target_ref": "S2, S4"
+    },
+    {
+      "category": "methodology",
+      "finding_id": "F2",
+      "severity": "medium",
+      "supported": true,
+      "target_ref": "S1, S2, S4"
+    },
+    {
+      "category": "methodology",
+      "finding_id": "F3",
+      "severity": "low",
+      "supported": true,
+      "target_ref": "S3"
+    },
+    {
+      "category": "methodology",
+      "finding_id": "F4",
+      "severity": "low",
+      "supported": true,
+      "target_ref": "S3"
+    },
+    {
+      "category": "methodology",
+      "finding_id": "F5",
+      "severity": "low",
+      "supported": true,
+      "target_ref": "S3"
+    }
+  ],
+  "headings": [
+    "## 1",
+    "## 2",
+    "## 3",
+    "## 4",
+    "## 5",
+    "## 6",
+    "## 7",
+    "## 8",
+    "## 9",
+    "## 10",
+    "## 11"
+  ],
+  "integrity": {
+    "dangling_finding_refs": 0,
+    "flagged_numbers": 0,
+    "numbers_by_origin": {
+      "source_meta": 14,
+      "source_text": 23,
+      "structure": 38,
+      "system": 41
+    },
+    "unresolved_markers": 0,
+    "unverified_evidence": 0
+  },
+  "markers": [
+    "S1",
+    "S2",
+    "S3",
+    "S4"
+  ],
+  "run_summary_status": "completed",
+  "sources": [
+    "S1",
+    "S2",
+    "S3",
+    "S4"
+  ],
+  "status": "completed"
+}

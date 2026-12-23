@@ -157,6 +157,17 @@ class OrchestratorAgent(BaseAgent):
         ctx.shared.mark(TaskStatus.COMPLETED)
         self.audit.log(self.name, "human_gate_approved", output_summary="approved",
                        approval_required=True, approval_status=decision.status)
+        # A report the integrity guard had to mark is published, but never as a
+        # clean "completed" run: the status is what a reader trusts first.
+        integrity = ctx.shared.integrity_summary()
+        if integrity["issues"] > 0:
+            counts = integrity["counts"]
+            message = ("integrity: " + str(counts.get("unverified_evidence", 0)) + " unverified evidence, "
+                       + str(counts.get("flagged_numbers", 0)) + " unsupported numbers, "
+                       + str(counts.get("unresolved_markers", 0)) + " unresolved markers")
+            ctx.shared.mark(TaskStatus.PARTIAL, message)
+            self.audit.log(self.name, "run_partial", output_summary=message, metadata=counts)
+            return PhaseResult(Phase.FINALIZE, True, "published as partial")
         return PhaseResult(Phase.FINALIZE, True, "published")
 
     # -- transition checks --------------------------------------------------

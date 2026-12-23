@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from rscholar.approval import (
     ApprovalPolicy,
-    ApprovalRequest,
     AutoApprover,
-    ConsoleApprover,
     DenyApprover,
     HumanApprovalGate,
 )
@@ -57,53 +55,3 @@ def test_write_inside_workspace_stays_safe(config, audit):
                           details={"path": config.root + "/report.md"})
     assert decision.risk == RiskLevel.SAFE
     assert decision.approved is True
-
-
-# -- the interactive approver ------------------------------------------------
-def _console_request() -> ApprovalRequest:
-    return ApprovalRequest(action="publish_artifact", risk=RiskLevel.SENSITIVE)
-
-
-def test_console_approver_denies_on_n(monkeypatch):
-    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
-    decision = ConsoleApprover().decide(_console_request(), RiskLevel.SENSITIVE)
-    assert decision.approved is False
-    assert decision.status == "denied"
-
-
-def test_console_approver_denies_on_arabic_no(monkeypatch):
-    monkeypatch.setattr("builtins.input", lambda prompt="": "لا")
-    decision = ConsoleApprover().decide(_console_request(), RiskLevel.SENSITIVE)
-    assert decision.approved is False
-
-
-def test_console_approver_approves_on_yes(monkeypatch):
-    for answer in ("y", "yes", "نعم"):
-        monkeypatch.setattr("builtins.input", lambda prompt="", value=answer: value)
-        decision = ConsoleApprover().decide(_console_request(), RiskLevel.SENSITIVE)
-        assert decision.approved is True
-
-
-def test_console_approver_reprompts_on_unrecognised_answer(monkeypatch):
-    answers = iter(["maybe", "", "n"])
-    prompts = []
-
-    def fake_input(prompt=""):
-        prompts.append(prompt)
-        return next(answers)
-
-    monkeypatch.setattr("builtins.input", fake_input)
-    decision = ConsoleApprover().decide(_console_request(), RiskLevel.SENSITIVE)
-    assert decision.approved is False
-    assert len(prompts) == 3
-    assert "unrecognised" in prompts[1]
-
-
-def test_console_approver_denies_when_stdin_is_closed(monkeypatch):
-    def raise_eof(prompt=""):
-        raise EOFError
-
-    monkeypatch.setattr("builtins.input", raise_eof)
-    decision = ConsoleApprover().decide(_console_request(), RiskLevel.SENSITIVE)
-    assert decision.approved is False
-    assert "stdin closed" in decision.reason

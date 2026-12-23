@@ -60,6 +60,10 @@ class TaskStatus(_StrEnum):
     PENDING = "pending"
     RUNNING = "running"
     COMPLETED = "completed"
+    # The report was produced, but the integrity guard had something to mark:
+    # an unverified evidence item, an unsupported number, a citation marker
+    # that does not resolve. It is never equal to "completed".
+    PARTIAL = "partial"
     BLOCKED = "blocked"
     FAILED = "failed"
 
@@ -158,6 +162,7 @@ class ResearchConstraints:
     )
     citation_style: str = "apa"
     languages: tuple = ("en", "ar")
+    language: str = "ar"            # report language: ar | en
     offline: bool = False
     require_human_approval: bool = True
 
@@ -169,6 +174,10 @@ class ResearchConstraints:
         _require(
             self.citation_style in {s.value for s in CitationStyle},
             "unsupported citation_style: " + str(self.citation_style),
+        )
+        _require(
+            str(self.language).lower()[:2] in ("ar", "en"),
+            "unsupported report language: " + str(self.language),
         )
 
 
@@ -246,6 +255,13 @@ class EvidenceItem:
     confidence: float = 0.5
     locator: dict = field(default_factory=dict)
     verified: bool = False
+    # How the quote was verified: "verified" when the whole quote is verbatim in
+    # its source, "quote_mismatch" when it is not, "unverified" when the guard
+    # has not run yet.
+    verification: str = ""
+    # Measurement behind the verdict: {"quality": "exact"|"none",
+    # "matched_chars": int, "length": int, "offset": int, "reason": str}.
+    quote_match: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _require(bool(self.evidence_id.strip()), "evidence_id must not be empty")
@@ -321,6 +337,9 @@ class RunState:
     started_at: str = field(default_factory=utc_now)
     finished_at: str = ""
     diagnostics: list = field(default_factory=list)
+    # Output of the integrity guard: unverified evidence, unsupported numbers,
+    # unresolved markers, findings that cite evidence which does not exist.
+    integrity: dict = field(default_factory=dict)
 
     def add_source(self, source: SourceRecord) -> SourceRecord:
         _require(isinstance(source, SourceRecord), "add_source expects a SourceRecord")
@@ -357,6 +376,7 @@ class RunState:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "diagnostics": list(self.diagnostics),
+            "integrity": dict(self.integrity),
         }
 
     def to_json(self) -> str:

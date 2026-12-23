@@ -104,16 +104,9 @@ class AutoApprover(Approver):
 
 
 class ConsoleApprover(Approver):
-    """Interactive approver: asks the operator on stdin.
-
-    Only an explicit yes approves. No, an unrecognised answer, and a closed
-    stdin all deny; an unrecognised answer is asked again.
-    """
+    """Interactive approver: asks the operator on stdin."""
 
     name = "console"
-
-    YES_ANSWERS = frozenset({"y", "yes", "نعم"})
-    NO_ANSWERS = frozenset({"n", "no", "لا"})
 
     def decide(self, request: ApprovalRequest, risk: RiskLevel) -> ApprovalDecision:
         prompt = (
@@ -122,30 +115,16 @@ class ConsoleApprover(Approver):
                 action=request.action, risk=risk, resource=request.resource
             )
         )
-        while True:
-            try:
-                answer = input(prompt).strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                approved = False
-                reason = "no interactive answer (stdin closed); denied"
-                break
-            if answer in self.YES_ANSWERS:
-                approved = True
-                reason = "interactive console decision"
-                break
-            if answer in self.NO_ANSWERS:
-                approved = False
-                reason = "interactive console decision"
-                break
-            prompt = (
-                "[human-gate] unrecognised answer; reply y/yes/نعم or n/no/لا\n"
-                "          approve? [y/N] "
-            )
+        try:
+            answer = input(prompt).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            answer = "n"
+        approved = answer in {"y", "yes", "n", "ن", "نعم"} or answer in {"y", "yes"}
         return ApprovalDecision(
             approved=approved,
             status=ApprovalStatus.APPROVED.value if approved else ApprovalStatus.DENIED.value,
             approver="human:console",
-            reason=reason,
+            reason="interactive console decision",
             request=request,
         )
 

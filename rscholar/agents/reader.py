@@ -12,10 +12,29 @@ import os
 import re
 from typing import Dict, List, Optional, Tuple
 
-from ..guardrails import quote_is_verbatim
+from ..guardrails import quote_is_verbatim, quote_match
+from ..i18n import language_label, normalize_language
+from ..llm.client import extract_json
+from ..llm.context import BoundedContext
 from ..schemas import EvidenceItem, SourceRecord
 from ..tools.retrieval import Chunk, Chunker
 from .base import AgentContext, AgentResult, BaseAgent
+
+EXTRACT_SYSTEM_PROMPT = """You are an evidence extraction engine for an academic literature review.
+Language: {language}. Write claim and notes in that language; quotes stay exactly as they appear.
+You receive numbered chunks taken from one source. Return a single JSON object:
+{"evidence": [{"section": "abstract|introduction|method|dataset|results|limitations|conclusion",
+  "quote_excerpt": "...", "claim": "...", "methodology_note": "...",
+  "dataset_note": "...", "result_note": "...", "limitation_note": "...", "confidence": 0.0}]}
+
+Rules you must follow:
+1. quote_excerpt must be copied character for character from the chunks you were given.
+2. If a field is not supported by the chunks, return an empty string for it.
+3. Never state a number, sample size or metric that does not appear in the chunks.
+4. Do not add commentary, explanation or markdown outside the JSON object.
+5. At most {max_items} evidence items, ordered by importance.
+6. Keep every note under 160 characters and every quote under 400 characters: a short
+   reply is what makes the JSON finish instead of being cut off."""
 
 SECTION_KEYWORDS = {
     "abstract": (r"abstract", r"ملخص", r"المستخلص"),
@@ -60,6 +79,14 @@ LIMITATION_KEYWORDS = (
     "قيود", "محدودية", "لم نقيّم", "افتراض", "مستقبل",
 )
 
+EVIDENCE_MODES = ("auto", "deterministic", "llm", "both")
+
+
+def _quote_key(quote: str) -> str:
+    """Whitespace and case insensitive identity for a quote, for de-duplication."""
+    return re.sub(r"\s+", " ", (quote or "").strip().lower())
+
+
 HEADER_RE = re.compile(r"^\s*(?:\d+(?:\.\d+)*[.)]?\s+)?([A-Za-z\u0600-\u06FF][A-Za-z\u0600-\u06FF \-]{1,48})\s*$")
 
 
@@ -68,6 +95,10 @@ class ReaderEvidenceAgent(BaseAgent):
 
     def execute(self, ctx: AgentContext) -> AgentResult:
         chunker = Chunker(chunk_size=ctx.config.chunk_size, chunk_overlap=ctx.config.chunk_overlap)
+        mode = (getattr(ctx.config, "llm_evidence_mode", "auto") or "auto").lower()
+        if mode not in EVIDENCE_MODES:
+            ctx.notes.append("unknown evidence mode " + mode + ", using auto")
+            mode = "auto"
         created = 0
         indexed = 0
         for record in list(ctx.shared.state.sources.values()):
@@ -81,7 +112,7 @@ class ReaderEvidenceAgent(BaseAgent):
             chunks = ctx.index.add_document(record.source_id, text, pages=pages, chunker=chunker)
             ctx.chunk_count[record.source_id] = len(chunks)
             indexed += len(chunks)
-            items = self._extract(ctx, record, text, pages=pages)
+            items = self._evidence_items(ctx, record, text, pages, mode)
             for item in items:
                 ctx.shared.add_evidence(item)
                 self._save_evidence(ctx, item)
@@ -93,6 +124,122 @@ class ReaderEvidenceAgent(BaseAgent):
             produced=created,
             metadata={"chunks": indexed},
         )
+
+    # -- which extractor runs ---------------------------------------------
+    def _evidence_items(self, ctx: AgentContext, record: SourceRecord, text: str,
+                        pages, mode: str) -> List[EvidenceItem]:
+        """Pick the extractor explicitly instead of falling back silently.
+
+        ``auto``           the model when it is available, otherwise the rules
+                           (the published behaviour)
+        ``deterministic``  the rules only; the model is never asked
+        ``llm``            the model only; if it is unavailable or returns
+                           nothing usable this source contributes no evidence,
+                           and that is recorded rather than replaced
+        ``both``           the rules first, then whatever the model adds that
+                           is not already there
+
+        The old ``_llm_extract(...) or _extract(...)`` made a fair comparison
+        impossible: one model item cancelled the deterministic pass for the
+        whole source.
+        """
+        if mode == "deterministic":
+            return self._extract(ctx, record, text, pages=pages)
+        if mode == "llm":
+            items = self._llm_extract(ctx, record, text)
+            if not items:
+                self.audit.log(self.name, "llm_extraction_empty",
+                               output_summary="mode llm: the model produced no usable evidence",
+                               metadata={"source_id": record.source_id})
+            return items
+        if mode == "both":
+            base = self._extract(ctx, record, text, pages=pages)
+            extra = self._llm_extract(ctx, record, text)
+            seen = {_quote_key(item.quote_excerpt) for item in base}
+            merged = list(base)
+            for item in extra:
+                key = _quote_key(item.quote_excerpt)
+                if key and key not in seen:
+                    seen.add(key)
+                    merged.append(item)
+            return merged
+        return self._llm_extract(ctx, record, text) or self._extract(ctx, record, text, pages=pages)
+
+    # -- model assisted extraction ---------------------------------------
+    def _llm_extract(self, ctx: AgentContext, record: SourceRecord, text: str) -> List[EvidenceItem]:
+        """Ask the model for deeper evidence, then keep only what is verbatim.
+
+        The model proposes; the guard disposes. A proposed quote that does not
+        occur in the source text is dropped and logged, never published.
+        """
+        if ctx.llm is None or not ctx.llm.available():
+            return []
+        bundle = BoundedContext(ctx.index, max_chars=ctx.config.llm_context_chars,
+                                max_items=10).build(
+            query=record.title + " " + (record.abstract or ""),
+            source_ids=[record.source_id])
+        if not bundle.items:
+            return []
+        payload = ("SOURCE " + record.source_id + ": " + record.title + "\n\n"
+                   + "CHUNKS:\n" + bundle.render())
+        lang = normalize_language(ctx.shared.task.constraints.language)
+        max_items = max(1, int(getattr(ctx.config, "llm_max_evidence_per_source", 8) or 8))
+        prompt = (EXTRACT_SYSTEM_PROMPT.replace("{language}", language_label(lang))
+                  .replace("{max_items}", str(max_items)))
+        response = ctx.ask_llm(self.name, prompt, payload, response_format="json")
+        if not response.ok:
+            ctx.notes.append("llm extraction unavailable for " + record.source_id + ": " + response.error)
+            return []
+        parsed = extract_json(response.text)
+        if not isinstance(parsed, (dict, list)):
+            self.audit.log(self.name, "llm_parse_failed", output_summary="response was not a JSON object",
+                           metadata={"source_id": record.source_id})
+            return []
+        items: List[EvidenceItem] = []
+        rejected = 0
+        # a model may answer with the bare array the schema asked to be wrapped,
+        # and may answer with more items than asked for: both are handled
+        proposed = parsed if isinstance(parsed, list) else (parsed.get("evidence") or [])
+        if not isinstance(proposed, list):
+            proposed = []
+        for raw in proposed[:max_items]:
+            if not isinstance(raw, dict):
+                continue
+            quote = str(raw.get("quote_excerpt", "")).strip()
+            if not quote:
+                continue
+            if not quote_is_verbatim(quote, text):
+                rejected += 1
+                self.audit.log(self.name, "llm_quote_rejected",
+                               output_summary="proposed quote absent from source",
+                               metadata={"source_id": record.source_id, "quote": quote[:140]})
+                continue
+            try:
+                confidence = float(raw.get("confidence", 0.5))
+            except (TypeError, ValueError):
+                confidence = 0.5
+            section = str(raw.get("section", "") or "llm")
+            items.append(EvidenceItem(
+                evidence_id=ctx.shared.next_evidence_id(),
+                source_id=record.source_id,
+                section_or_page=section,
+                quote_excerpt=quote,
+                extracted_claim=str(raw.get("claim", ""))[:320],
+                methodology_note=str(raw.get("methodology_note", ""))[:320],
+                dataset_note=str(raw.get("dataset_note", ""))[:320],
+                result_note=str(raw.get("result_note", ""))[:320],
+                limitation_note=str(raw.get("limitation_note", ""))[:320],
+                confidence=max(0.0, min(confidence, 0.85)),
+                locator={"section": section, "kind": "llm",
+                         "context_refs": [i.ref for i in bundle.items]},
+                verified=True,
+                verification="verified",
+                quote_match={"quality": "exact", "matched_chars": len(quote),
+                             "length": len(quote), "offset": -1, "reason": ""},
+            ))
+        if rejected:
+            ctx.notes.append("llm evidence rejected (" + str(rejected) + ") for " + record.source_id)
+        return items
 
     # -- section detection ---------------------------------------------
     def _detect_sections(self, text: str) -> Dict[str, str]:
@@ -143,6 +290,7 @@ class ReaderEvidenceAgent(BaseAgent):
             if not pick:
                 continue
             evidence_id = ctx.shared.next_evidence_id()
+            match = quote_match(pick, text)
             items.append(EvidenceItem(
                 evidence_id=evidence_id,
                 source_id=record.source_id,
@@ -155,12 +303,15 @@ class ReaderEvidenceAgent(BaseAgent):
                 limitation_note=self._note(sentences, LIMITATION_KEYWORDS, name),
                 confidence=self._confidence(kind, pick, text),
                 locator={"section": name, "kind": kind, "chars": len(pick)},
+                verification="verified" if match["quality"] == "exact" else "quote_mismatch",
+                quote_match=match,
             ))
         # A document that exposes no explicit section headings still deserves one
         # abstract-level evidence item taken from the opening paragraph.
         if not items and text.strip():
             opening = self._sentences(text)[:2]
             if opening:
+                match = quote_match(opening[0], text)
                 items.append(EvidenceItem(
                     evidence_id=ctx.shared.next_evidence_id(),
                     source_id=record.source_id,
@@ -173,6 +324,8 @@ class ReaderEvidenceAgent(BaseAgent):
                     limitation_note=self._note(self._sentences(text), LIMITATION_KEYWORDS, "body"),
                     confidence=0.4,
                     locator={"section": "body", "kind": "fallback"},
+                    verification="verified" if match["quality"] == "exact" else "quote_mismatch",
+                    quote_match=match,
                 ))
         return items
 
@@ -226,8 +379,10 @@ class ReaderEvidenceAgent(BaseAgent):
         return ""
 
     def _confidence(self, kind: str, pick: str, full_text: str) -> float:
+        # A quote that is not fully verbatim is not "less confident", it is
+        # unverified: it gets no confidence at all and never reaches the body.
         if not quote_is_verbatim(pick, full_text):
-            return 0.2
+            return 0.0
         if kind == "section-sentence":
             return 0.75
         return 0.5
@@ -249,6 +404,8 @@ class ReaderEvidenceAgent(BaseAgent):
                 "confidence": item.confidence,
                 "locator": item.locator,
                 "verified": item.verified,
+                "verification": item.verification,
+                "quote_match": item.quote_match,
             }, handle, ensure_ascii=False, indent=2)
         ctx.shared.register_artifact(path, kind="evidence")
         return path

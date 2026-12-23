@@ -32,7 +32,7 @@ from .audit import AuditLog
 from .approval import ApprovalPolicy, AutoApprover, ConsoleApprover, DenyApprover, HumanApprovalGate
 from .state import SharedState, StepBudgetExceeded
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"
 
 __all__ = [
     "AuditEvent",
