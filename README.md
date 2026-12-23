@@ -32,7 +32,7 @@ the code has not checked against the retrieved text.
 | 2. Orchestrator and browser tool | plan, research, read, review, synthesize, finalize loop with a step counter and checked phase transitions; BrowserTool with timeouts, page caps, a domain allow-list and robots.txt handling | rscholar/agents/orchestrator.py, rscholar/tools/browser.py |
 | 3. Reading and retrieval | Chunking that keeps a source locator (page or section), a BM25 index that handles Arabic (diacritics and tatweel removed, alef unified), and evidence retrieval through LocalIndex | rscholar/tools/retrieval.py, rscholar/agents/reader.py |
 | 4. Critical review and writing | Verbatim attribution check, methodology checks (sample, data, statistics, limitations, code availability), contradiction and coverage detection, draft checks (fabricated citation, unsupported number), then the comparison matrix and APA/Chicago/MLA/BibTeX references | rscholar/agents/reviewer.py, rscholar/agents/synthesis.py, rscholar/citations.py |
-| 5. Governance and tests | HumanApprovalGate with risk levels (safe/sensitive/restricted), a JSONL audit trail for every action, and 162 tests covering contracts, units, attribution against hallucination, the two reference scenarios and the model layer | rscholar/approval.py, rscholar/audit.py, tests/ |
+| 5. Governance and tests | HumanApprovalGate with risk levels (safe/sensitive/restricted), a JSONL audit trail for every action, and 274 tests covering contracts, units, attribution against hallucination, the two reference scenarios and the model layer | rscholar/approval.py, rscholar/audit.py, tests/ |
 
 ---
 
@@ -82,14 +82,38 @@ The gate does not execute anything itself: it returns a decision and the agent h
 When it blocks, `approval_request.json` is written and the task moves to `blocked` with every
 artefact still on disk.
 
+**What the publish gate stops, and what it does not.** It decides whether the run may declare
+itself finished, not whether files may be written. `report.md`, the matrix, the references, the
+CSV audits and the audit trail are all written before `finalize` runs, so a refused run leaves a
+complete set of artefacts on disk and a status of `blocked`: you can read everything it produced,
+and you cannot mistake it for a run that was approved. If the files themselves must not exist
+before a human agrees, run with a `--root` you can delete afterwards, or point the run at a
+temporary directory; withholding the write is not what this gate does.
+
+### What the audit log guarantees, and what it does not
+
+`audit.jsonl` is append-only by construction: every event is written as one JSON line when it
+happens, in order, and nothing in the program rewrites or deletes a line. That is what makes it
+useful - it is a faithful record of what this process did, written by the process that did it.
+
+It is not tamper-evident. There is no hash chain, no signature and no external witness, so anyone
+with write access to the task folder can change a line, remove one, or replace the file, and
+nothing in the program would notice. Treat it as a log for the person who ran the task, not as
+evidence against someone who can write to that folder. If you need the stronger property, copy
+`audit.jsonl` somewhere else when the run ends, or hash it and keep the hash outside the folder;
+the program does neither for you.
+
 ## 5. Anti-hallucination
 
 1. Every quote goes through a verbatim match against the source text (`quote_is_verbatim`), tolerant of diacritics and tatweel.
 2. A quote that does not match is marked `verified=false` and produces an `unsupported_claim` finding at high severity.
 3. Every citation marker in the report (`[S#]` for sources, `[E#]` for evidence) is validated against the retrieved set before the report is saved. Any marker in another form, such as `[C1]` or `[R2]`, is counted per scheme, removed from the body and named in the limits section, so a report can never read "clean" while carrying one.
-4. Numbers in your draft are compared with the retrieved text; a number that is not there is raised as an `unsupported_claim`.
+4. Numbers in your draft are compared with the retrieved text; a number that is not there is raised as an `unsupported_claim` at high severity. A number that is in the corpus but not in the source the sentence cites is raised as well, at medium severity, with the provenance marked undetermined: a citation that does not name a source cannot clear a number.
 5. Login and paywall pages are refused explicitly, so the text "Sign in with:" never becomes a search result.
 6. Model output is checked by the same rules: a quote that is not verbatim is dropped, a finding citing evidence that does not exist is dropped with a named reason, a sentence carrying an ungrounded number is marked, and every removal is counted in the report.
+7. Grounding is per source, not per corpus. A sentence that cites `[S2]` is checked against the text of S2 - and of every other source it names, so a comparison of two sources still passes. A sentence that cites `[E3]` is checked against that evidence and the source it came from. A year is accepted only as metadata of a source the sentence cites. A sentence with no citation at all falls back to the whole corpus, because a missing citation is not by itself a false claim: a transitional sentence carries nothing to ground, while a quote or a number without a citation still has to exist somewhere in the retrieved material.
+8. Quotes are recognised in `«…»`, `“…”`, `‘…’` and `"…"`. The plain apostrophe is not a quote, so "the model's output" is not read as a quotation of anything.
+9. Model output is shape checked before it is used: a field the prompt described as a list of short strings is rejected item by item if it is a string, an object or a number, the number of items and their length are capped, and every rejection is written to the audit trail with its reason. Theme names the model writes are cleaned and capped, and the report's own theme names still come from the deterministic pass.
 
 ## 6. Running it
 
@@ -125,12 +149,12 @@ python3 -m pytest -q
 | attribution_audit.csv | for each evidence item: source, location, whether the quote is verbatim, confidence |
 | number_provenance.csv | for each number in the report: line, number, kind, and where it came from (evidence quote, source text, metadata, system value, structure) |
 | state.json | the full shared state (sources, evidence, findings) |
-| audit.jsonl | a chronological log of every action: agent, action, input hash, summary, approval status |
+| audit.jsonl | a chronological, append-only log of every action: agent, action, input hash, summary, approval status. Not tamper-evident - see section 4 |
 | run_summary.json | status, counts, the arm that wrote the critique, the category distribution, how many labels were corrected |
 | human_review_checklist.md | the items a human signs off before publication |
 | sources/S*.txt and evidence/E*.json | source snapshots and evidence files |
 
-## 8. Tests (162)
+## 8. Tests (274)
 
 * Contracts: incomplete messages, or messages of the wrong type, are refused.
 * Units: the gate, page caps, loop prevention, robots.txt, BM25, chunking, Arabic normalisation.
@@ -138,6 +162,12 @@ python3 -m pytest -q
 * Scenario A: a PDF review with a draft, which produces findings including two at high severity (a fabricated `[S7]` and an unsupported 97%).
 * Scenario B: a literature review, where every marker resolves and every evidence item is `verified=true`.
 * Governance: an exhausted step budget stops the task (`blocked`), and so does a gate refusal.
+* The gate's answer: only `y`, `yes` and `نعم` approve; `n`, `no`, `لا`, an empty line, a closed stdin and Ctrl-C all deny, and the status always agrees with the decision.
+* The workspace boundary: a normal path, the root itself, a parent, a sibling, a symlink that points out, a nested symlink, and a path that cannot be resolved (refused).
+* The network edge: a redirect off the allow-list (gate), a redirect to a loopback or private address (refused), a chain longer than five (refused), a decompressed body over its cap (failed, no partial text), robots.txt read once per origin through the same bounded path, and a URL judged by scheme, host and credentials rather than by its first four characters.
+* PDF caps: a remote and a local PDF stop at the page cap and at the character cap, keep the document's own page numbers, and are marked partial.
+* Grounding per source: a quote or a number from one source in a sentence that cites another, a comparison that cites both, a year as metadata, and a sentence with no citation falling back to the corpus.
+* The shape of model output: a field that is not a list, an item that is not text, too many items, a theme that is not an object, a repeated theme name, and a theme name that is only markup.
 * The model layer: extraction, critique and synthesis against a stub transport and a local HTTP server that replies in the shape a provider really sends, plus the provider adapters and the language of the report.
 * The report itself: section numbering, section 6 not repeating section 5, the category definitions and the automatic correction, and the arm line that says what the rules still check.
 
@@ -354,7 +384,23 @@ rscholar نظام بايثون متعدد الوكلاء: يبني مراجعة 
 لغوي في القراءة والنقد والصياغة، والنموذج لا يُستدعى إلا بتسمية مزوّد بـ`--llm`، وكل ما ينتجه يمر على
 فحص برمجي: اقتباس حرفي، رقم موجود في النص، وعلامة استشهاد محلولة، وما لا يُسنَد يُحذف ويُحصى.
 
-## 12. Version 2.0.0
+## 12. Version 2.0.1
+
+A hardening release. No new dependency, no change to the five agents or their order, no change to
+the command line, and no change to the report's schema.
+
+* The console gate read `n` as approval; it now approves only on `y`, `yes` or `نعم`, and denies on everything else including an empty line and a closed stdin.
+* The workspace check resolves symlinks (`realpath` plus `commonpath`) and fails closed, so a link inside the run folder can no longer carry a write outside it.
+* Redirects are inspected hop by hop: http/https only, the domain re-checked at each hop, loopback and private addresses refused, embedded credentials refused, the gate consulted when a hop leaves the allow-list, the chain written to the audit trail, and a hard cap of five.
+* A compressed response is inflated incrementally against its own cap (`max_decompressed_bytes`); a body that would exceed it fails the fetch instead of being materialised, and a partial body is never returned.
+* robots.txt is read through the same fetcher, timeout, size cap, gate and audit trail as any other request, once per origin; an unreadable robots.txt allows the fetch and says so in the audit trail instead of hanging the run.
+* Grounding is source aware (see section 5), the quote patterns actually match, a year is metadata of the cited source only, and model output is shape checked with caps.
+* The draft check distinguishes a number nobody retrieved (high) from a number that is in the corpus but not in the cited source (medium, provenance undetermined).
+* A PDF is read to a page cap and a character cap, remote and local, and marked partial beyond them.
+* In `both` evidence mode the model's notes are merged into the deterministic item instead of being discarded with the duplicate quote.
+* README: the publish gate and the audit log now state what they actually guarantee.
+
+## 13. Version 2.0.0
 
 ### Upgrading from v1
 

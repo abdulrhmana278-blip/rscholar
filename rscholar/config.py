@@ -16,6 +16,15 @@ class RunConfig:
     user_agent: str = "rscholar/1.0 (academic multi-agent researcher; contact: researcher@example.org)"
     request_timeout_s: float = 25.0
     max_fetch_bytes: int = 6_000_000
+    # a response body may be compressed: this is the cap on what it becomes
+    # after decompression, which is a different (and larger) number
+    max_decompressed_bytes: int = 12_000_000
+    # how many redirects one request may follow before it is refused
+    max_redirects: int = 5
+    # a PDF is read up to these caps; the extraction is marked partial beyond
+    # them instead of silently reading only the first pages
+    max_pdf_pages: int = 60
+    max_pdf_chars: int = 400_000
     chunk_size: int = 1400
     chunk_overlap: int = 180
     top_k: int = 6

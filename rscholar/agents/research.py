@@ -14,7 +14,7 @@ import re
 from typing import List, Optional
 
 from ..schemas import SourceRecord, TaskMode, VerificationStatus, normalize_hash
-from ..tools.browser import Document
+from ..tools.browser import Document, extract_pdf_pages, validate_url
 from ..tools.text import looks_like_landing_page
 from ..tools.sources import LocalCorpusBackend, SearchBackend
 from .base import AgentContext, AgentResult, BaseAgent
@@ -134,7 +134,13 @@ class BrowserResearchAgent(BaseAgent):
         if record.url_or_path:
             candidates.append(record.url_or_path)
         for url in candidates:
-            if not url.startswith("http"):
+            # the shape of a string is not the shape of a URL: a scheme, a real
+            # host and no embedded credentials are checked here, and the browser
+            # applies the same check again before it opens the socket
+            ok, reason = validate_url(url)
+            if not ok:
+                self.audit.log(self.name, "url_refused", output_summary=reason, input_hash=url)
+                ctx.notes.append("skipped url (" + reason + "): " + url)
                 continue
             document = ctx.browser.fetch_document(url, kind="source")
             if document.error:
@@ -167,8 +173,14 @@ class BrowserResearchAgent(BaseAgent):
         target = task.target_path or task.topic_or_paper
         source_id = ctx.shared.next_source_id()
         document = None
-        if target.startswith("http"):
+        ok, reason = validate_url(target)
+        if ok:
             document = ctx.browser.fetch_document(target, kind="paper")
+        elif target.lower().startswith(("http://", "https://", "ftp://")):
+            # it looks like a link but the browser would refuse it: say so
+            # instead of reading it as a local path
+            self.audit.log(self.name, "url_refused", output_summary=reason, input_hash=target)
+            document = Document(url=target, error="url refused: " + reason)
         else:
             document = self._read_local_pdf(ctx, target)
         title = (document.title if document else "") or ""
@@ -218,13 +230,22 @@ class BrowserResearchAgent(BaseAgent):
         try:
             from pypdf import PdfReader
             reader = PdfReader(path)
-            pages = []
-            for index, page in enumerate(reader.pages, start=1):
-                pages.append((index, page.extract_text() or ""))
+            # the same caps as a downloaded PDF: a local file is not trusted to
+            # be small either
+            pages, note, _ = extract_pdf_pages(
+                reader,
+                int(getattr(ctx.config, "max_pdf_pages", 0) or 0),
+                int(getattr(ctx.config, "max_pdf_chars", 0) or 0),
+            )
             meta = reader.metadata or {}
             title = str(meta.get("/Title", "") or "")
+            if note:
+                self.audit.log(self.name, "pdf_truncated",
+                               output_summary="extraction stopped at the " + note,
+                               input_hash=path, metadata={"pages_read": len(pages), "note": note})
             return Document(url=path, title=title, text="\n\n".join(t for _, t in pages),
-                            pages=pages, kind="pdf", content_type="application/pdf")
+                            pages=pages, kind="pdf", content_type="application/pdf",
+                            partial=bool(note), truncation_note=note)
         except Exception as exc:
             return Document(url=path, error="pdf parse failed: " + type(exc).__name__ + ": " + str(exc))
 

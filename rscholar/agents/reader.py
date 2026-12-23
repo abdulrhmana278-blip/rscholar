@@ -153,17 +153,76 @@ class ReaderEvidenceAgent(BaseAgent):
                                metadata={"source_id": record.source_id})
             return items
         if mode == "both":
+            # The deterministic pass is the original: its quote is the one the
+            # guard measured, so a model item for the same quote enriches that
+            # item instead of replacing it. De-duplicating by quote alone used to
+            # throw the enrichment away, which is the one thing the model adds.
             base = self._extract(ctx, record, text, pages=pages)
-            extra = self._llm_extract(ctx, record, text)
-            seen = {_quote_key(item.quote_excerpt) for item in base}
+            by_quote = {_quote_key(item.quote_excerpt): item for item in base
+                        if _quote_key(item.quote_excerpt)}
             merged = list(base)
-            for item in extra:
+            enriched = 0
+            for item in self._llm_extract(ctx, record, text):
                 key = _quote_key(item.quote_excerpt)
-                if key and key not in seen:
-                    seen.add(key)
-                    merged.append(item)
+                if not key:
+                    self.audit.log(self.name, "llm_evidence_rejected",
+                                   output_summary="the model returned an item without a quote",
+                                   metadata={"source_id": record.source_id,
+                                             "evidence_id": item.evidence_id})
+                    continue
+                existing = by_quote.get(key)
+                if existing is not None:
+                    fields = self._merge_evidence(ctx, record, existing, item)
+                    enriched += 1 if fields else 0
+                    continue
+                by_quote[key] = item
+                merged.append(item)
+            if enriched:
+                self.audit.log(self.name, "evidence_merged",
+                               output_summary=str(enriched) + " deterministic items enriched by the model",
+                               metadata={"source_id": record.source_id, "enriched": enriched})
             return merged
         return self._llm_extract(ctx, record, text) or self._extract(ctx, record, text, pages=pages)
+
+    # fields the model may fill in on an item the rules already produced
+    MERGE_FIELDS = ("methodology_note", "dataset_note", "result_note", "limitation_note")
+
+    def _merge_evidence(self, ctx: AgentContext, record: SourceRecord,
+                        target: EvidenceItem, extra: EvidenceItem) -> List[str]:
+        """Add what the model found to the deterministic item, without replacing it.
+
+        Only empty fields are filled. The quote stays the one the guard
+        measured, the verification verdict stays the one the reviewer will
+        reach, and the confidence is not raised on the model's word: the item
+        is the rules' item with more of its notes written. What was filled, and
+        which model item filled it, is recorded in the audit trail.
+        """
+        fields: List[str] = []
+        for field in self.MERGE_FIELDS:
+            if getattr(target, field, "") or not getattr(extra, field, ""):
+                continue
+            setattr(target, field, getattr(extra, field))
+            fields.append(field)
+        if not target.extracted_claim and extra.extracted_claim:
+            target.extracted_claim = extra.extracted_claim
+            fields.append("extracted_claim")
+        if not fields:
+            self.audit.log(self.name, "llm_evidence_rejected",
+                           output_summary="the model item added nothing to the existing one",
+                           metadata={"source_id": record.source_id,
+                                     "evidence_id": target.evidence_id,
+                                     "model_evidence_id": extra.evidence_id})
+            return fields
+        locator = dict(target.locator or {})
+        locator.setdefault("model_evidence", []).append(extra.evidence_id)
+        target.locator = locator
+        self.audit.log(self.name, "evidence_merged",
+                       output_summary="model notes added to a deterministic item",
+                       metadata={"source_id": record.source_id,
+                                 "evidence_id": target.evidence_id,
+                                 "model_evidence_id": extra.evidence_id,
+                                 "fields": fields})
+        return fields
 
     # -- model assisted extraction ---------------------------------------
     def _llm_extract(self, ctx: AgentContext, record: SourceRecord, text: str) -> List[EvidenceItem]:

@@ -20,12 +20,12 @@ from ..guardrails import (
     fabricated_markers,
     quote_match,
     sentences_without_citation,
-    unsupported_numeric_claims,
 )
 from ..i18n import language_label, normalize_language, t
 from ..llm.client import extract_json
 from ..llm.context import BoundedContext, ContextItem
-from ..llm.grounding import GroundingGuard
+from ..llm.grounding import GroundingGuard, build_source_maps
+from ..numbers import ORIGIN_CORPUS, ORIGIN_UNSUPPORTED, NumberAuditor
 from ..schemas import EvidenceItem, FindingCategory, ReviewFinding, Severity, SourceRecord
 from ..tools.retrieval import tokenize
 from .base import AgentContext, AgentResult, BaseAgent
@@ -358,7 +358,11 @@ class CriticalReviewerAgent(BaseAgent):
             return []
         known_ids = {e.evidence_id for e in evidence}
         known_sources = {s.source_id for s in sources}
-        guard = GroundingGuard(ctx.corpus, known_ids | known_sources)
+        # a rationale that cites [E3] is grounded against E3, not against
+        # whatever else the run happened to retrieve
+        evidence_map, source_meta, evidence_sources = build_source_maps(ctx.corpus, evidence, sources)
+        guard = GroundingGuard(ctx.corpus, known_ids | known_sources, evidence_map=evidence_map,
+                               source_meta=source_meta, evidence_sources=evidence_sources)
         findings: List[ReviewFinding] = []
         dropped = 0
         by_reason: Dict[str, int] = {}
@@ -687,19 +691,47 @@ class CriticalReviewerAgent(BaseAgent):
                 supported=False,
                 detected_by=self.name,
             ))
-        corpus = " ".join(ctx.corpus.values())
-        for missing in unsupported_numeric_claims(draft, corpus):
-            findings.append(ReviewFinding(
-                finding_id=ctx.shared.next_finding_id(),
-                target_ref="draft:" + missing["claim"],
-                category=FindingCategory.UNSUPPORTED_CLAIM,
-                severity=Severity.HIGH,
-                rationale=t("draft_number_rationale", lang, claim=missing["claim"]),
-                recommendation=t("draft_number_rec", lang),
-                evidence_ids=(),
-                supported=False,
-                detected_by=self.name,
-            ))
+        # The draft's numbers are checked against the sources its own sentences
+        # cite, not against the concatenation of everything retrieved. A number
+        # that exists somewhere in the corpus but not in the source the sentence
+        # names used to pass silently; it is reported as undetermined instead,
+        # because a citation that does not identify a source cannot clear it.
+        auditor = NumberAuditor(evidence=list(ctx.shared.state.evidence.values()),
+                                sources=list(ctx.shared.state.sources.values()),
+                                corpus=ctx.corpus, known_markers=known)
+        reported = set()
+        for claim in auditor.audit(draft):
+            if claim.canonical in reported:
+                continue
+            if claim.origin == ORIGIN_UNSUPPORTED:
+                reported.add(claim.canonical)
+                findings.append(ReviewFinding(
+                    finding_id=ctx.shared.next_finding_id(),
+                    target_ref="draft:" + claim.raw,
+                    category=FindingCategory.UNSUPPORTED_CLAIM,
+                    severity=Severity.HIGH,
+                    rationale=t("draft_number_rationale", lang, claim=claim.raw),
+                    recommendation=t("draft_number_rec", lang),
+                    evidence_ids=(),
+                    supported=False,
+                    detected_by=self.name,
+                ))
+            elif claim.origin == ORIGIN_CORPUS:
+                reported.add(claim.canonical)
+                findings.append(ReviewFinding(
+                    finding_id=ctx.shared.next_finding_id(),
+                    target_ref="draft:" + claim.raw,
+                    category=FindingCategory.UNSUPPORTED_CLAIM,
+                    severity=Severity.MEDIUM,
+                    rationale=t("draft_number_undetermined_rationale", lang, claim=claim.raw),
+                    recommendation=t("draft_number_undetermined_rec", lang),
+                    evidence_ids=(),
+                    supported=False,
+                    detected_by=self.name,
+                ))
+                self.audit.log(self.name, "draft_number_undetermined",
+                               output_summary="the number is in the corpus but not in the cited source",
+                               metadata={"claim": claim.raw, "detail": claim.detail})
         for sentence in sentences_without_citation(draft)[:12]:
             findings.append(ReviewFinding(
                 finding_id=ctx.shared.next_finding_id(),

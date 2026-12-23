@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from ..citations import format_all
 from ..i18n import language_label, normalize_language, t, t_list
@@ -25,7 +25,7 @@ from ..integrity import check_report
 from ..numbers import canonical_number, numbers_in_text
 from ..llm.client import extract_json
 from ..llm.context import BoundedContext, ContextItem
-from ..llm.grounding import GroundingGuard
+from ..llm.grounding import GroundingGuard, build_source_maps, clean_theme_name
 from ..reporting import (
     human_review_checklist,
     write_evidence_audit,
@@ -74,6 +74,18 @@ Rules you must follow:
 6. Return no markdown fences and no text outside the JSON object."""
 
 
+# Bounds on what the model may put into the narrative. A JSON field is not a
+# list because the prompt asked for one: a model answers with a string, a dict,
+# a list of dicts where strings were asked for, or forty bullets. Each shape is
+# checked, each rejection is recorded with its reason, and the caps keep a
+# runaway reply out of the report.
+MAX_NARRATIVE_BULLETS = 8
+MAX_NARRATIVE_THEMES = 8
+MAX_NARRATIVE_GAPS = 8
+MAX_BULLET_CHARS = 400
+MAX_PARAGRAPH_CHARS = 1600
+
+
 class SynthesisCitationAgent(BaseAgent):
     name = "SynthesisCitationAgent"
 
@@ -84,12 +96,20 @@ class SynthesisCitationAgent(BaseAgent):
         lang = normalize_language(ctx.shared.task.constraints.language)
 
         matrix = self._matrix(ctx, sources, evidence)
-        narrative = self._llm_narrative(ctx, sources, evidence)
         # The numbers the report prints about itself (counts, caps, confidences,
         # audit totals) are collected before anything else is logged, so the
-        # guard and the report agree on them.
-        system_values = self._system_values(ctx, sources, evidence, findings)
+        # guard and the report agree on them. The narrative is written after
+        # this point, so it gets its own pass: its audit events move the totals
+        # the report will print, and a stale set would flag the report's own
+        # count as an unsupported number.
+        narrative_values = self._system_values(ctx, sources, evidence, findings)
+        narrative = self._llm_narrative(ctx, sources, evidence, narrative_values)
         markdown = self._build_report(ctx, sources, evidence, findings, matrix, narrative)
+        # Collected from the finished report, not from a state before it: the
+        # report prints its own audit totals, and building it writes events.
+        # A set captured earlier than the text it describes is how a report's
+        # own count ends up flagged as an unsupported number.
+        system_values = self._system_values(ctx, sources, evidence, findings)
 
         known = {s.source_id for s in sources} | {e.evidence_id for e in evidence}
         number_mark = t("number_unsupported_mark", lang)
@@ -131,12 +151,17 @@ class SynthesisCitationAgent(BaseAgent):
 
     # -- model assisted narrative -------------------------------------------
     def _llm_narrative(self, ctx: AgentContext, sources: Sequence[SourceRecord],
-                       evidence: Sequence[EvidenceItem]) -> dict:
+                       evidence: Sequence[EvidenceItem],
+                       system_values: Optional[Iterable] = None) -> dict:
         """Narrative written by the model, sanitised by the grounding guard.
 
         Every sentence that carries an ungrounded quote, number or citation
         marker is removed before the text can reach the report; the removals
-        are counted and listed for the human reviewer.
+        are counted and listed for the human reviewer. The check is source
+        aware: a sentence that cites [S2] is grounded against S2, not against
+        whatever else happened to be retrieved. The shape of the JSON is
+        checked too - a field the prompt described as a list of short strings
+        is not trusted to be one.
         """
         empty = {"bullets": [], "themes": {}, "gaps": [], "issues": [], "used": False}
         if ctx.llm is None or not ctx.llm.available():
@@ -145,8 +170,14 @@ class SynthesisCitationAgent(BaseAgent):
             return empty
         lang = normalize_language(ctx.shared.task.constraints.language)
         known = {s.source_id for s in sources} | {e.evidence_id for e in evidence}
-        years = " ".join(str(s.year) for s in sources if s.year)
-        guard = GroundingGuard(ctx.corpus, known, extra_text=years)
+        evidence_map, source_meta, evidence_sources = build_source_maps(ctx.corpus, evidence, sources)
+        # A year is metadata of the source a sentence cites, and nothing else:
+        # it used to be handed to the guard as free text, which let a year from
+        # any source support any sentence. The numbers the system produced stay
+        # a separate set.
+        guard = GroundingGuard(ctx.corpus, known, evidence_map=evidence_map,
+                               source_meta=source_meta, evidence_sources=evidence_sources,
+                               system_values=system_values or ())
         items = [ContextItem(ref=e.evidence_id, source_id=e.source_id, locator=e.section_or_page,
                              text=e.quote_excerpt) for e in evidence[:24]]
         bundle = BoundedContext(ctx.index, max_chars=ctx.config.llm_context_chars,
@@ -164,29 +195,84 @@ class SynthesisCitationAgent(BaseAgent):
         if not isinstance(parsed, dict):
             self.audit.log(self.name, "llm_parse_failed", output_summary="narrative was not a JSON object")
             return empty
-        issues = []
+        issues: List = []
+        rejected: List[dict] = []
 
-        def clean(text: str) -> str:
-            cleaned, found = guard.sanitize(str(text or ""))
+        def reject(reason: str, index: int, **fields) -> None:
+            """Record a rejected item with the reason, so the rule can be judged."""
+            entry = {"reason": reason, "item_index": index}
+            entry.update({key: value for key, value in fields.items() if value not in (None, "")})
+            rejected.append(entry)
+            self.audit.log(self.name, "llm_narrative_rejected",
+                           output_summary="narrative item rejected: " + reason, metadata=entry)
+
+        def clean(value, kind: str, index: int) -> str:
+            if not isinstance(value, str):
+                reject(kind + "_not_text", index, value=str(value)[:120])
+                return ""
+            cleaned, found = guard.sanitize(value)
             issues.extend(found)
             return cleaned.strip()
 
-        bullets = [b for b in (clean(b) for b in parsed.get("executive_bullets", []) or []) if b]
-        themes = {}
-        for theme in parsed.get("themes", []) or []:
-            if not isinstance(theme, dict):
+        def items_of(field: str, limit: int) -> list:
+            raw = parsed.get(field, [])
+            if raw is None:
+                return []
+            if not isinstance(raw, list):
+                reject(field + "_not_a_list", 0, value=str(raw)[:120])
+                return []
+            if len(raw) > limit:
+                reject(field + "_over_cap", limit, value=str(len(raw)))
+            return raw[:limit]
+
+        bullets = []
+        for index, raw in enumerate(items_of("executive_bullets", MAX_NARRATIVE_BULLETS)):
+            text_value = clean(raw, "bullet", index)
+            if not text_value:
+                if isinstance(raw, str):
+                    reject("bullet_ungrounded", index)
                 continue
-            name = str(theme.get("theme", "")).strip()
-            paragraph = clean(theme.get("paragraph", ""))
-            if name and paragraph:
-                themes[name] = paragraph
-        gaps = [g for g in (clean(g) for g in parsed.get("gaps", []) or []) if g]
+            bullets.append(text_value[:MAX_BULLET_CHARS])
+
+        themes = {}
+        for index, raw in enumerate(items_of("themes", MAX_NARRATIVE_THEMES)):
+            if not isinstance(raw, dict):
+                reject("theme_not_an_object", index, value=str(raw)[:120])
+                continue
+            name = clean_theme_name(raw.get("theme"))
+            if not name:
+                reject("theme_name_invalid", index, value=str(raw.get("theme", ""))[:120])
+                continue
+            paragraph = clean(raw.get("paragraph", ""), "theme_paragraph", index)
+            if not paragraph:
+                if isinstance(raw.get("paragraph"), str):
+                    reject("theme_paragraph_ungrounded", index, theme=name)
+                continue
+            if name in themes:
+                reject("theme_name_duplicate", index, theme=name)
+                continue
+            themes[name] = paragraph[:MAX_PARAGRAPH_CHARS]
+
+        gaps = []
+        for index, raw in enumerate(items_of("gaps", MAX_NARRATIVE_GAPS)):
+            text_value = clean(raw, "gap", index)
+            if not text_value:
+                if isinstance(raw, str):
+                    reject("gap_ungrounded", index)
+                continue
+            gaps.append(text_value[:MAX_BULLET_CHARS])
+
+        if rejected:
+            self.audit.log(self.name, "llm_narrative_filtered",
+                           output_summary=str(len(rejected)) + " narrative items rejected by the shape check",
+                           metadata={"rejected": len(rejected),
+                                     "by_reason": sorted({entry["reason"] for entry in rejected})})
         if issues:
             self.audit.log(self.name, "llm_grounding_violations",
                            output_summary=str(len(issues)) + " ungrounded fragments removed",
                            metadata={"kinds": sorted({issue.kind for issue in issues})})
         return {"bullets": bullets, "themes": themes, "gaps": gaps, "issues": issues,
-                "used": bool(bullets or themes or gaps)}
+                "rejected": rejected, "used": bool(bullets or themes or gaps)}
 
     # -- literature matrix ------------------------------------------------
     def _matrix(self, ctx: AgentContext, sources: Sequence[SourceRecord],
@@ -396,6 +482,16 @@ class SynthesisCitationAgent(BaseAgent):
         out.append("## 3. " + t("sec_synthesis", lang))
         out.append("")
         themes = self._themes(sources)
+        # the deterministic pass names the themes; a model name is only a key
+        # used to attach its paragraph to one of them, and a name that matches
+        # none of them means the paragraph is not printed. Say so in the audit
+        # trail instead of dropping it silently.
+        unmatched = self._unmatched_model_themes(narrative, themes)
+        if unmatched:
+            self.audit.log(self.name, "llm_theme_unmatched",
+                           output_summary=str(len(unmatched)) + " model theme names matched no report theme",
+                           metadata={"themes": unmatched,
+                                     "model_themes": sorted((narrative.get("themes") or {}).keys())})
         for position, (theme, ids) in enumerate(themes, start=1):
             out.append("### 3." + str(position) + " " + theme)
             out.append("")
@@ -621,6 +717,12 @@ class SynthesisCitationAgent(BaseAgent):
         return "\n".join(out)
 
     # -- helpers -------------------------------------------------------------
+    def _unmatched_model_themes(self, narrative: dict, themes: Sequence[Tuple[str, List[str]]]) -> List[str]:
+        """Report theme names the model wrote no paragraph for."""
+        if not (narrative or {}).get("themes"):
+            return []
+        return [name for name, _ in themes if not self._theme_paragraph(narrative, name)]
+
     def _theme_paragraph(self, narrative: dict, theme: str) -> str:
         """Match a model written theme paragraph to a deterministic theme."""
         themes = narrative.get("themes", {}) or {}

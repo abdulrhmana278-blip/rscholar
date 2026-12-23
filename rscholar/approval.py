@@ -103,10 +103,30 @@ class AutoApprover(Approver):
         )
 
 
+# Exactly these answers approve. Everything else - "n", "no", "لا", an empty line
+# (the [y/N] default), EOF on a closed stdin, and an interrupt - denies. The gate
+# used to list "n" among the approving answers, so answering "no" approved the
+# action; a gate that can read a refusal as consent is worse than no gate at all.
+APPROVING_ANSWERS = frozenset({"y", "yes", "نعم"})
+
+
+def parse_answer(answer: str) -> bool:
+    """True only for an explicit yes; every other answer is a refusal."""
+    return (answer or "").strip().lower() in APPROVING_ANSWERS
+
+
 class ConsoleApprover(Approver):
-    """Interactive approver: asks the operator on stdin."""
+    """Interactive approver: asks the operator on stdin.
+
+    The default is refusal: an empty line, an unreadable answer, a closed stdin
+    and Ctrl-C all deny, and ``status`` always agrees with ``approved``.
+    """
 
     name = "console"
+
+    def __init__(self, ask=None):
+        # injectable for tests; the default is the real prompt
+        self._ask = ask or input
 
     def decide(self, request: ApprovalRequest, risk: RiskLevel) -> ApprovalDecision:
         prompt = (
@@ -116,15 +136,15 @@ class ConsoleApprover(Approver):
             )
         )
         try:
-            answer = input(prompt).strip().lower()
+            answer = self._ask(prompt)
         except (EOFError, KeyboardInterrupt):
-            answer = "n"
-        approved = answer in {"y", "yes", "n", "ن", "نعم"} or answer in {"y", "yes"}
+            answer = ""
+        approved = parse_answer(answer)
         return ApprovalDecision(
             approved=approved,
             status=ApprovalStatus.APPROVED.value if approved else ApprovalStatus.DENIED.value,
             approver="human:console",
-            reason="interactive console decision",
+            reason="interactive console decision (" + ("approved" if approved else "denied") + ")",
             request=request,
         )
 
@@ -163,9 +183,22 @@ class HumanApprovalGate:
         return risk
 
     def _inside_workspace(self, path: str) -> bool:
-        root = os.path.abspath(self.workspace_root)
-        target = os.path.abspath(path)
-        return target == root or target.startswith(root + os.sep)
+        """Containment against the real path, not the written one.
+
+        ``abspath`` only removes "." and ".." textually, so a symlink inside the
+        workspace that points outside it passed the old ``startswith`` test and a
+        write through it landed outside the approved envelope. Both sides are
+        resolved with ``realpath`` and compared component-wise with
+        ``commonpath``; a path that cannot be resolved (a broken link loop, a
+        permission error, a different drive) counts as outside, because the gate
+        fails closed.
+        """
+        try:
+            root = os.path.realpath(self.workspace_root)
+            target = os.path.realpath(path)
+            return os.path.commonpath([root, target]) == root
+        except (ValueError, OSError):
+            return False
 
     # -- the gate itself -----------------------------------------------
     def check(self, action: str, resource: str = "", reason: str = "", details: Optional[dict] = None,
