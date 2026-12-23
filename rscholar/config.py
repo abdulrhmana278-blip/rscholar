@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
-DEFAULT_ROOT = os.environ.get("RSCHOLAR_RUNS_DIR", "/workspace/research-agent/runs")
+DEFAULT_ROOT = os.environ.get("RSCHOLAR_RUNS_DIR", "runs")
 
 
 @dataclass
